@@ -2,7 +2,7 @@
   <img src="assets/banner.png" alt="Hermes Agent" width="100%">
 </p>
 
-# Hermes Agent ☤
+# MemeTrader (Hermes + NOFX) ☤
 
 <p align="center">
   <a href="https://hermes-agent.nousresearch.com/docs/"><img src="https://img.shields.io/badge/Docs-hermes--agent.nousresearch.com-FFD700?style=for-the-badge" alt="Documentation"></a>
@@ -11,9 +11,63 @@
   <a href="https://nousresearch.com"><img src="https://img.shields.io/badge/Built%20by-Nous%20Research-blueviolet?style=for-the-badge" alt="Built by Nous Research"></a>
 </p>
 
-**The self-improving AI agent built by [Nous Research](https://nousresearch.com).** It's the only agent with a built-in learning loop — it creates skills from experience, improves them during use, nudges itself to persist knowledge, searches its own past conversations, and builds a deepening model of who you are across sessions. Run it on a $5 VPS, a GPU cluster, or serverless infrastructure that costs nearly nothing when idle. It's not tied to your laptop — talk to it from Telegram while it works on a cloud VM.
+**MemeTrader** is the unified AI-powered trading platform combining **Hermes Agent** (Python AI with 60+ tools) with **NOFX** (Go trading backend for real-money execution across 15+ exchanges). Run it on a $5 VPS, a GPU cluster, or serverless infrastructure that costs nearly nothing when idle. It's not tied to your laptop — talk to it from Telegram while it works on a cloud VM.
 
 Use any model you want — [Nous Portal](https://portal.nousresearch.com), [OpenRouter](https://openrouter.ai) (200+ models), [z.ai/GLM](https://z.ai), [Kimi/Moonshot](https://platform.moonshot.ai), [MiniMax](https://www.minimax.io), OpenAI, or your own endpoint. Switch with `hermes model` — no code changes, no lock-in.
+
+## MemeTrader Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     MemeTrader (Unified)                    │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  ┌──────────────┐     ┌──────────────┐     ┌────────────┐   │
+│  │   Hermes     │     │    NOFX      │     │   NOFX     │   │
+│  │   Python     │────▶│     Go       │────▶│   React    │   │
+│  │   AI Agent   │     │  Trading    │     │   Frontend │   │
+│  │   Port 8643  │     │   Port 8080  │     │  :3000/   │   │
+│  └──────────────┘     └──────────────┘     │  Vercel   │   │
+│         │                   │              └────────────┘   │
+│         ▼                   ▼                                  │
+│  ┌──────────────────────────────────────┐                   │
+│  │         60+ Tools                    │                   │
+│  │  Files, Terminal, Web, Browser,     │                   │
+│  │  Vision, Code, Memory, Trading       │                   │
+│  └────────────────────────────────────┘                   │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Port Mapping
+
+| Service | Port | Description |
+|---------|------|-------------|
+| Hermes FastAPI | 8643 | AI chat, sessions, memory, jobs, skills, config |
+| Hermes Gateway | 8642 | Messaging platforms (Telegram, Discord, Slack) |
+| Hermes UI (old) | 8686 | Deprecated — use NOFX React UI |
+| NOFX Go | 8080 | Trading backend (15+ exchanges) |
+| NOFX React | 3000 | Trading UI (dev) / Vercel (prod) |
+
+### NOFX Trading Tools
+
+| Tool | Description |
+|------|-------------|
+| `nofx_trade` | Execute a trade via NOFX API |
+| `nofx_portfolio` | Get portfolio information |
+| `nofx_positions` | Get open positions |
+| `nofx_strategies` | Manage trading strategies |
+| `nofx_account` | Get account information |
+| `nofx_exchanges` | List connected exchanges |
+
+Enable in `config.yaml`:
+
+```yaml
+nofx:
+  enabled: true
+  api_url: http://localhost:8080
+  api_token: your-jwt-token-here
+```
 
 <table>
 <tr><td><b>A real terminal interface</b></td><td>Full TUI with multiline editing, slash-command autocomplete, conversation history, interrupt-and-redirect, and streaming tool output.</td></tr>

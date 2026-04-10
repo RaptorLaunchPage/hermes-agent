@@ -455,6 +455,71 @@ def profile_env(tmp_path, monkeypatch):
 
 ---
 
+## NOFX Integration (MemeTrader)
+
+Hermes Agent integrates with **NOFX** (Go-based trading system) to provide real-money trading across 15+ exchanges. Together, they form **MemeTrader**.
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     MemeTrader (Unified)                    │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  ┌──────────────┐     ┌──────────────┐     ┌────────────┐   │
+│  │   Hermes     │     │    NOFX      │     │   NOFX     │   │
+│  │   Python     │────▶│     Go       │────▶│   React   │   │
+│  │   AI Agent   │     │  Trading    │     │  Frontend │   │
+│  │   Port 8643  │     │   Port 8080  │     │  :3000/   │   │
+│  └──────────────┘     └──────────────┘     │  Vercel   │   │
+│         │                   │              └────────────┘   │
+│         │                   │                                  │
+│         ▼                   ▼                                  │
+│  ┌──────────────────────────────────────┐                 │
+│  │         60+ Tools                      │                 │
+│  │  Files, Terminal, Web, Browser,       │                 │
+│  │  Vision, Code, Memory, Trading         │                 │
+│  └────────────────────────────────────┘                 │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Port Mapping
+
+| Service | Port | Description |
+|---------|------|-------------|
+| Hermes FastAPI | 8643 | AI chat, sessions, memory, jobs, skills, config |
+| Hermes Gateway | 8642 | Messaging platforms (Telegram, Discord, Slack) |
+| Hermes UI (old) | 8686 | Deprecated — use NOFX React UI |
+| NOFX Go | 8080 | Trading backend with 15+ exchanges |
+| NOFX React | 3000 | Trading UI (dev) — deployed to Vercel in prod |
+
+### NOFX Tools
+
+Hermes provides these NOFX trading tools:
+
+| Tool | Description |
+|------|-------------|
+| `nofx_trade` | Execute a trade via NOFX API |
+| `nofx_portfolio` | Get portfolio information |
+| `nofx_positions` | Get open positions |
+| `nofx_strategies` | Manage trading strategies |
+| `nofx_account` | Get account information |
+| `nofx_exchanges` | List connected exchanges |
+
+### Configuration
+
+In `config.yaml`:
+
+```yaml
+nofx:
+  enabled: true
+  api_url: http://localhost:8080
+  api_token: your-jwt-token-here
+```
+
+---
+
 ## Testing
 
 ```bash
