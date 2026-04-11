@@ -23,6 +23,7 @@ Usage:
 import json
 import logging
 import os
+import time
 
 import requests
 
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 NOFX_API_URL = os.getenv("NOFX_API_URL", "http://localhost:8080")
 NOFX_API_TOKEN = os.getenv("NOFX_API_TOKEN", "")
 
+MAX_RETRIES = 3
+INITIAL_BACKOFF = 1.0
+
 
 def get_headers() -> dict:
     """Return headers with optional Bearer token."""
@@ -42,15 +46,30 @@ def get_headers() -> dict:
 
 
 def _api_request(method: str, endpoint: str, **kwargs) -> dict:
-    """Make HTTP request to NOFX API."""
+    """Make HTTP request to NOFX API with exponential backoff."""
     url = f"{NOFX_API_URL}{endpoint}"
-    try:
-        response = requests.request(method, url, headers=get_headers(), **kwargs)
-        response.raise_for_status()
-        return response.json()
-    except requests.RequestException as e:
-        logger.error("NOFX API request failed: %s", e)
-        return {"error": str(e)}
+    backoff = INITIAL_BACKOFF
+
+    for attempt in range(MAX_RETRIES):
+        try:
+            response = requests.request(method, url, headers=get_headers(), timeout=10, **kwargs)
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.HTTPError as e:
+            if response.status_code in [429, 500, 502, 503, 504]:
+                logger.warning(f"NOFX API request failed ({response.status_code}). Attempt {attempt + 1}/{MAX_RETRIES}. Retrying in {backoff}s...")
+            else:
+                logger.error("NOFX API request failed: %s", e)
+                return {"error": str(e), "status_code": response.status_code}
+        except requests.RequestException as e:
+            logger.warning(f"NOFX API connection error. Attempt {attempt + 1}/{MAX_RETRIES}. Retrying in {backoff}s... Error: {e}")
+
+        if attempt < MAX_RETRIES - 1:
+            time.sleep(backoff)
+            backoff *= 2
+
+    logger.error("NOFX API request failed after %d attempts", MAX_RETRIES)
+    return {"error": "Maximum retries exceeded"}
 
 
 def nofx_portfolio() -> str:
