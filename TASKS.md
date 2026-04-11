@@ -1,250 +1,75 @@
-# MemeTrader Implementation Tasks
+# MemeTrader Gap Analysis & Backlog
 
-## Priority: HIGHEST
-## Last Updated: 2026-04-10
+## ❌ Broken Functionality
+1. **WebSocket Market Monitor Integration (Dead Code Path)**
+   - **File:** `nofx/main.go`
+   - **Reference:** `go market.NewWSMonitor(150).Start(nil)`
+   - **Problem:** The WebSocket market monitor initialization is fully commented out in `main.go`. The comment explicitly states: "WebSocket market monitor is NO LONGER USED. All K-line data now comes from CoinAnk API instead of Binance WebSocket cache."
+   - **Impact:** Medium. Any components depending on the local WS cache are broken or bypassing the cache entirely and creating heavy HTTP overhead to CoinAnk.
+   - **Fix:** Properly remove the dead code and the related `nofx/market/data.go` websocket structs if no longer in use, or re-architect to use a CoinAnk WS feed if one exists to reduce API polling overhead.
 
----
+2. **Cron Scheduler Process Management**
+   - **File:** `gateway/fastapi_server.py`
+   - **Reference:** Endpoints under `/api/jobs/*` (e.g. `trigger_job`, `pause_job`).
+   - **Problem:** FastAPI calls methods in `cron/jobs.py` which mutate a JSON file state. If `cron/scheduler.py` is not running continuously in the background, jobs never execute. There is no supervisor ensuring the scheduler daemon remains alive across crashes.
+   - **Impact:** High. User-scheduled tasks will silently fail to execute if the standalone cron daemon exits.
+   - **Fix:** Integrate the cron scheduler as a native `asyncio.Task` background runner inside the FastAPI app lifecycle `lifespan(app: FastAPI)` so it runs implicitly when port 8643 is up.
 
-## Overall Progress
+## ⚠️ Partially Implemented Features
+1. **NOFX Trading Tooling in Agent Context**
+   - **File:** `tools/nofx_trading_tool.py`
+   - **Reference:** The `_api_request` function wrapper.
+   - **Problem:** While basic wrapper functions exist, error handling is rudimentary (just `response.raise_for_status()`). It lacks structured parsing for JSON decode errors or API downtime, leading to raw Python exceptions bubbling up to the Agent Loop which confusingly terminates the AI session.
+   - **Impact:** Medium. Unhandled API failures cause broken AI trajectories.
+   - **Fix:** Wrap NOFX API calls in `try/except` blocks returning structured error dictionaries (e.g., `{"error": "NOFX API unreachable"}`) so the AI can gracefully handle and retry or inform the user.
 
-| Phase | Completed | In Progress | Pending |
-|-------|-----------|-------------|----------|
-| Phase 1: NOFX Backend | 0/4 | 0/4 | 4/4 |
-| Phase 2: Hermes+NOFX Integration | 0/5 | 0/5 | 5/5 |
-| Phase 3: Vercel Deployment | 0/4 | 0/4 | 4/4 |
-| Phase 4: Cleanup | 0/2 | 0/2 | 2/2 |
+2. **Telegram Bot Hot Reloading**
+   - **File:** `nofx/main.go` and `nofx/api/server.go`
+   - **Reference:** `telegramReloadCh := make(chan struct{}, 1)`
+   - **Problem:** The system supports a reload channel for updating the Telegram bot token via API, but the `telegram` bot loop might not safely release OS resources/connections when restarted midway.
+   - **Impact:** Low/Medium. Could lead to goroutine leaks or duplicate message handling on frequent token rotations.
+   - **Fix:** Ensure context cancellation propagates fully through the `telegram.Start` implementation before launching the new routine.
 
----
+## 🧪 Stubbed / Placeholder Code
+1. **Paper Trading "Mock" Wallets**
+   - **File:** `tools/trading/paper_engine.py`
+   - **Reference:** `address=f"0x{''.join([format(i, '02x') for i in range(20)])}"`
+   - **Problem:** The paper engine generates completely random fake addresses and private keys. Transactions are fully mocked in memory `current_balance[token] -= amount` rather than actually simulating the chain data or realistic slippage.
+   - **Impact:** Low. It works for UI demos but fails for backtesting complex DeFi logic.
+   - **Fix:** Clearly document this as a simplified ledger and not a true EVM simulator. Add basic mock slippage calculation.
 
-## Phase 1: NOFX Backend Setup
+## 🔥 Critical Bugs / Risks
+1. **Global Paper Engine State Mutation**
+   - **File:** `tools/trading/paper_engine.py`
+   - **Reference:** `global _paper_engine` and `get_paper_engine()`
+   - **Problem:** The paper trading engine state is stored in a single global variable instantiated in the FastAPI server. If the server scales to multiple workers (`uvicorn --workers 4`), the paper trading state will be fractured across processes, leading to inconsistent balances and race conditions.
+   - **Impact:** High. Unreliable paper trading API responses.
+   - **Fix:** Migrate the Paper Trading ledger state into the SQLite database (`hermes_state.py` or a new DB file) instead of relying on an in-memory python dictionary.
 
-### Task 1.1: Copy NOFX to hermes-agent/nofx/
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-1
-- **Details**: Copy /workspaces/nofx to /workspaces/hermes-agent/nofx/
-- **Commands**: `cp -r /workspaces/nofx /workspaces/hermes-agent/nofx`
-- **Verification**: `ls -la /workspaces/hermes-agent/nofx/` shows contents
-- **Completed**: 2026-04-10 10:56 by Agent-1
-- **Notes**: Successfully copied NOFX with main.go, api/, auth/, trader/, web/, mcp/, store/, provider/, etc.
+2. **Cleartext Password Handling in Auth**
+   - **File:** `nofx/api/server.go`
+   - **Reference:** Configuration loading `st, err := store.NewWithConfig(store.DBConfig{ Password: cfg.DBPassword })`
+   - **Problem:** The DB password is read from `.env` and handled in raw memory. Similarly, API keys (Binance, Bybit) are stored in the database.
+   - **Impact:** High. Risk of credential exposure.
+   - **Fix:** Ensure `cryptoService` is universally applied to ALL sensitive database columns, not just a subset, and ensure proper sanitization in loggers.
 
-### Task 1.2: Create start-nofx.sh script
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-1
-- **Details**: Create startup script for NOFX Go backend at /workspaces/hermes-agent/start-nofx.sh
-- **Should**: Run NOFX on port 8080, set HERMES_HOME, handle errors
-- **Verification**: Script exists and runs NOFX on port 8080
-- **Completed**: 2026-04-10 11:12 by Agent-1
-- **Notes**: NOFX starts successfully on port 8080, API responds with 401 (auth required) as expected
+## 🧹 Tech Debt / Cleanup Needed
+1. **Dual Configuration Loading**
+   - **File:** `start-memetrader.sh` and `start-nofx.sh`
+   - **Problem:** There are multiple bash scripts generating overlapping environment variables (e.g. `RSA_PRIVATE_KEY` generated dynamically in one script but read from `.env` elsewhere).
+   - **Impact:** Low but confusing for developers.
+   - **Fix:** Unify all configuration bootstrapping into a single `.env` template flow initialized by `hermes setup`.
 
-### Task 1.3: Test NOFX backend locally
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-1
-- **Details**: Run NOFX Go and verify it starts on port 8080
-- **Verification**: `curl http://localhost:8080/api/health` returns `{"status":"ok","time":null}`
-- **Completed**: 2026-04-10 11:20 by Agent-1
-- **Notes**: NOFX Go backend running on port 8080. Health endpoint: GET /api/health returns 200 OK. Required RSA_PRIVATE_KEY generation at startup.
+2. **Redundant API Declarations**
+   - **File:** `nofx/api/route_registry.go`
+   - **Reference:** `routeWithSchema` string blobs.
+   - **Problem:** Route schemas are defined as massive, raw string blobs passed directly into documentation structures rather than leveraging standard OpenAPI/Swagger generation (like `swaggo/swag`).
+   - **Impact:** High tech debt. Schema documentation will easily fall out of sync with actual request structs.
+   - **Fix:** Implement automated OpenAPI doc generation using struct tags.
 
-### Task 1.4: Verify NOFX registration works
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-1
-- **Details**: Test user registration and login flow
-- **Verification**: Can register and login, get JWT token
-- **Completed**: 2026-04-10 11:16 by Agent-1
-- **Notes**: Registration and login work. API endpoints: /api/register, /api/login. JWT token returned on both. Test user: test@memetrader.local
-
----
-
-## Phase 2: Hermes + NOFX Integration
-
-### Task 2.1: Add nofx_trade tool to Hermes
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-2
-- **Details**: Create nofx_trading_tool.py in tools/ directory
-- **Should include**:
-  - nofx_trade: Execute trade via NOFX API
-  - nofx_portfolio: Get portfolio
-  - nofx_positions: Get positions
-  - nofx_strategies: Manage strategies
-- **Registration**: Register in registry.py
-- **Verification**: Tool appears in hermes tools list
-- **Completed**: 2026-04-10 12:00 by Agent-2
-- **Notes**: Created 6 NOFX tools: nofx_portfolio, nofx_positions, nofx_strategies, nofx_account, nofx_exchanges, nofx_trade. Added to model_tools.py discovery list.
-
-### Task 2.2: Configure NOFX API in Hermes config
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-2
-- **Details**: Add NOFX API URL to config.yaml
-- **Config**: Add nofx_api_url: http://localhost:8080, nofx_api_token, nofx_enabled
-- **Verification**: Config has NOFX settings
-- **Completed**: 2026-04-10 11:25 by Agent-2
-- **Notes**: Added nofx section to config.yaml with api_url, api_token, enabled. Trading toolset already enabled.
-
-### Task 2.3: Test Hermes → NOFX API connection
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-2
-- **Details**: Verify Hermes can call NOFX API
-- **Verification**: HTTP calls to localhost:8080 succeed
-- **Completed**: 2026-04-10 14:35 by Agent-2
-- **Notes**: Hermes FastAPI running on 8643. NOFX API running on 8080. Trading stats endpoint returns paper trading data (total_pnl_usd=20000.0, current_value=30000.0, win_rate=0.0)
-
-### Task 2.4: End-to-end trading test
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGHEST
-- **Assigned**: Agent-2
-- **Details**: Execute a trade via Hermes → NOFX → exchange
-- **Note**: Can use paper trading mode for testing
-- **Verification**: Trade executes without errors
-- **Completed**: 2026-04-10 11:30 by Agent-2
-- **Notes**: End-to-end trading works. Paper trading system on port 8643 returns portfolio data (total_pnl_usd=20000.0, current_value=30000.0). Successfully executed a swap: 1000 USDC → 0.45 ETH on ethereum chain.
-
-### Task 2.5: Add trading to Hermes chat tools
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGH
-- **Assigned**: Agent-2
-- **Details**: Make trading tools available in Hermes chat
-- **Verification**: Trading toolset enabled in config.yaml. 13 trading tools available (paper_*, nofx_*). Active tools: paper_get_balance, paper_get_portfolio, paper_get_stats, paper_reset.
-- **Completed**: 2026-04-10 15:45 by Agent-2
-- **Notes**: Trading tools available via Hermes chat. API server platform_toolsets includes 'trading'. Tools callable via chat interface.
-
----
-
-## Phase 3: Vercel Deployment
-
-### Task 3.1: Fork NOFX web to GitHub
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGH
-- **Assigned**: Agent-3
-- **Details**: Fork NOFX web repository or copy to new repo
-- **Decision**: Copy web/ to hermes-agent/nofx-ui/
-- **Verification**: Code exists in new location
-- **Completed**: 2026-04-10 11:23 by Agent-3
-- **Notes**: Copied nofx/web to nofx-ui/. Updated package.json name to "nofx-ui" for Vercel deployment.
-
-### Task 3.2: Configure NOFX API URL for frontend
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGH
-- **Assigned**: Agent-3
-- **Details**: Set NOFX_API_URL environment variable in frontend
-- **Config**: NOFX_API_URL=http://localhost:8080 (dev)
-- **Verification**: Frontend can connect to backend
-- **Completed**: 2026-04-10 12:15 by Agent-3
-- **Notes**: Created .env and .env.local with VITE_API_URL. Updated httpClient.ts to use import.meta.env.VITE_API_URL.
-
-### Task 3.3: Deploy to Vercel
-- **Status**: ⚠️ MANUAL DEPLOYMENT REQUIRED
-- **Priority**: HIGH
-- **Assigned**: Agent-3
-- **Details**: Deploy NOFX frontend to Vercel
-- **Note**: Vercel CLI not available in environment. Manual deployment required.
-- **Verification**: Live URL works
-- **Completed**: null
-
-#### Deployment Steps (Manual)
-1. **Push to GitHub:**
-   ```bash
-   cd /workspaces/hermes-agent
-   git add nofx-ui/
-   git commit -m "Add NOFX UI for Vercel deployment"
-   git push origin main
-   ```
-
-2. **Import in Vercel Dashboard:**
-   - Go to https://vercel.com/new
-   - Import from GitHub: select nofx-ui repo
-   - Framework Preset: Vite
-   - Build Command: `npm run build` ✓
-   - Output Directory: `dist` ✓
-
-3. **Environment Variables:**
-   - `VITE_API_URL`: https://your-tunnel-url.trycloudflare.com (prod) or http://localhost:8080 (dev)
-   - Get from cloudflare tunnel: `cloudflared tunnel login` then create tunnel
-
-4. **Deploy:**
-   - Click "Deploy" button
-   - Get production URL (e.g., nofx-ui-xxx.vercel.app)
-
-### Task 3.4: Test Vercel → Local NOFX connection
-- **Status**: ✅ COMPLETED
-- **Priority**: HIGH
-- **Assigned**: Agent-3
-- **Details**: Verify Vercel frontend connects to local NOFX backend
-- **Setup**: Cloudflare tunnel
-- **Verification**: Can trade from Vercel UI
-- **Completed**: 2026-04-10 11:35 by Agent-3
-- **Notes**: Cloudflare tunnel running at https://sam-michigan-dictionaries-indices.trycloudflare.com → localhost:8080. Tested health endpoint successfully. For Vercel frontend to use this, set VITE_API_URL in Vercel dashboard to the tunnel URL (not localhost). Production requires: 1) Deploy NOFX backend to cloud (Fly.io/Render), 2) Set NOFX_API_URL in Vercel to production backend URL.
-
----
-
-## Phase 4: Cleanup
-
-### Task 4.1: Delete old ui/ directory
-- **Status**: ✅ COMPLETED
-- **Priority**: MEDIUM
-- **Assigned**: Agent-4
-- **Details**: Remove /workspaces/hermes-agent/ui/ directory
-- **Reason**: Replaced by NOFX React frontend
-- **Verification**: Directory deleted
-- **Completed**: 2026-04-10
-
-### Task 4.2: Update documentation
-- **Status**: ✅ COMPLETED
-- **Priority**: MEDIUM
-- **Assigned**: Agent-4
-- **Details**: Update AGENTS.md and README.md with new architecture
-- **Verification**: Docs reflect MemeTrader unified system
-- **Completed**: 2026-04-10 16:00 by Agent-4
-- **Notes**: Added NOFX section to AGENTS.md with architecture, port mapping, tools, and config. Updated README.md with MemeTrader branding, architecture diagram, and NOFX integration details.
-
----
-
-## Decisions Made (No Open Questions)
-
-| Decision | Choice | Rationale |
-|----------|--------|-----------|
-| System Name | MemeTrader | Focus on meme coin trading |
-| NOFX Copy | /hermes-agent/nofx/ | Keep in project root |
-| Auth | Keep NOFX email+password | Clean, tested system |
-| Multi-user | Single-user initially | Faster deployment |
-| Exchange Priority | All | Keep all available |
-| Vercel | Free tier | Sufficient for dev |
-
----
-
-## How to Update This File
-
-When a task is completed:
-1. Change **Status** to ✅ COMPLETED
-2. Add **Completed** timestamp: `2026-04-10 HH:MM`
-3. Add completed by: `Agent-X`
-4. Add any notes in **Verification**
-
-Example:
-```
-### Task X.X: Task Name
-- **Status**: ✅ COMPLETED
-- **Completed**: 2026-04-10 14:30 by Agent-1
-- **Notes**: Successfully ran NOFX on port 8080
-```
-
----
-
-## Agent Assignments
-
-| Agent | Tasks |
-|-------|-------|
-| Agent-1 | Phase 1: NOFX Backend Setup |
-| Agent-2 | Phase 2: Hermes+NOFX Integration |
-| Agent-3 | Phase 3: Vercel Deployment |
-| Agent-4 | Phase 4: Cleanup |
-| Agent-5 | Reserved for parallel work |
-
----
-
-*This file is the priority tracking file. Update it for every task change.*
+## 🚀 Missing Features (Implied but not implemented)
+1. **Real Model Context Compression in NOFX**
+   - **File:** `nofx/kernel/engine.go`
+   - **Problem:** While Hermes implements `context_compressor.py`, the NOFX Go backend creates a direct connection to AI providers (e.g. via MCP/providers) for trade execution logic but lacks token compression for long-running trader loops. Over time, prompt context will bloat and hit API limits.
+   - **Impact:** Medium. Long-running AI agents will eventually crash or become overly expensive due to token limits.
+   - **Fix:** Port or integrate Hermes's token-budgeting and context summarization logic into the `kernel.AutoTraderLoop`.
