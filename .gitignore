@@ -61,3 +61,4 @@ result
 
 # Build artifacts
 build/
+.hermes

@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export HERMES_HOME="$SCRIPT_DIR/.hermes"
 echo "Using HERMES_HOME: $HERMES_HOME"
 
-pkill -f "nofx" 2>/dev/null
+pkill -f "nofx-bin" 2>/dev/null
 pkill -f "nofx-bin" 2>/dev/null
 sleep 1
 
